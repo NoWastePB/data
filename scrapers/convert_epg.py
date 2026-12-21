@@ -16,14 +16,11 @@ def get_text(element):
 
 
 def parse_elements(parent):
-    """Bewaar tekst en beschikbare metadata van XML-elementen."""
+    """Bewaar tekst en metadata van XML-elementen."""
     result = {}
 
     for child in parent:
-        item = {
-            "value": get_text(child)
-        }
-
+        item = {"value": get_text(child)}
         item.update(child.attrib)
 
         result.setdefault(child.tag, []).append(item)
@@ -36,16 +33,22 @@ def main():
 
     request = urllib.request.Request(
         URL,
-        headers={"User-Agent": "EPG-Data-Converter/1.0"}
+        headers={
+            "User-Agent": "EPG-Data-Converter/1.0"
+        }
     )
 
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with urllib.request.urlopen(request, timeout=180) as response:
         compressed = response.read()
 
+    print(f"GZIP gedownload: {len(compressed)} bytes")
+
+    print("GZIP uitpakken...")
     xml_data = gzip.decompress(compressed)
 
-    print(f"XML gedownload: {len(xml_data)} bytes")
+    print(f"XML grootte: {len(xml_data)} bytes")
 
+    print("XML verwerken...")
     root = ET.fromstring(xml_data)
 
     channels = []
@@ -65,8 +68,11 @@ def main():
             **parse_elements(programme)
         })
 
-    if not channels or not programmes:
-        raise ValueError("EPG bevat geen geldige zenders of programma's.")
+    if not channels:
+        raise ValueError("Geen zenders gevonden in XML.")
+
+    if not programmes:
+        raise ValueError("Geen programma's gevonden in XML.")
 
     data = {
         "metadata": {
@@ -85,6 +91,8 @@ def main():
 
     temp_file = OUTPUT.with_suffix(".tmp")
 
+    print("JSON genereren...")
+
     with temp_file.open("w", encoding="utf-8") as file:
         json.dump(
             data,
@@ -95,9 +103,12 @@ def main():
 
     temp_file.replace(OUTPUT)
 
-    print(f"Klaar! {len(channels)} zenders")
-    print(f"Klaar! {len(programmes)} programma's")
-    print(f"Opgeslagen: {OUTPUT}")
+    print("--------------------------------")
+    print("EPG succesvol bijgewerkt!")
+    print(f"Zenders: {len(channels)}")
+    print(f"Programma's: {len(programmes)}")
+    print(f"Bestand: {OUTPUT}")
+    print("--------------------------------")
 
 
 if __name__ == "__main__":
