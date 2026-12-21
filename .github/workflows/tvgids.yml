@@ -9,6 +9,11 @@ on:
 
   workflow_dispatch:
 
+# Voorkom gelijktijdige uitvoeringen
+concurrency:
+  group: update-nederlandse-epg
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -17,18 +22,31 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Repository ophalen
       - name: Repository ophalen
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
+      # Python instellen
       - name: Python instellen
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # Python script uitvoeren
       - name: EPG downloaden en converteren
-        run: python scrapers/convert_epg.py
+        run: python scraper/convert_epg.py
 
-      - name: Gewijzigde gegevens committen
+      # JSON controleren
+      - name: JSON valideren
+        run: |
+          python -m json.tool data/epg_nl.json > /dev/null
+          echo "JSON is geldig."
+
+      # Gewijzigde gegevens committen
+      - name: Gewijzigde gegevens committen en pushen
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -37,7 +55,13 @@ jobs:
 
           if git diff --cached --quiet; then
             echo "Geen wijzigingen in de EPG."
-          else
-            git commit -m "Update Nederlandse EPG"
-            git push
+            exit 0
           fi
+
+          git commit -m "Update Nederlandse EPG"
+
+          # Nieuwste wijzigingen ophalen
+          git pull --rebase origin main
+
+          # Bijwerken naar GitHub
+          git push origin main
