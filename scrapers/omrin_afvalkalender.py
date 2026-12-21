@@ -14,7 +14,7 @@ from pypdf import PdfReader
 ZIPCODE = os.getenv("OMRIN_ZIPCODE", "9251 LZ")
 HOUSE_NUMBER = os.getenv("OMRIN_HOUSENUMBER", "27")
 ADDITION = os.getenv("OMRIN_ADDITION", "a")
-YEAR = int(os.getenv("OMRIN_YEAR", "2026"))
+YEAR = int(os.getenv("OMRIN_YEAR", datetime.now().year))
 
 API_URL = "https://www.omrin.nl/api/CalendarPdf"
 OUTPUT_FILE = Path("data/afvalkalender.json")
