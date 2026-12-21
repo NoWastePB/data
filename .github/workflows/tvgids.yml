@@ -32,7 +32,7 @@ jobs:
           python-version: "3.12"
 
       - name: EPG downloaden en converteren
-        run: python scraper/convert_epg.py
+        run: python scrapers/convert_epg.py
 
       - name: JSON valideren
         run: |
