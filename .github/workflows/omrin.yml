@@ -2,8 +2,9 @@ name: Afvalkalender
 
 on:
   workflow_dispatch:
+
   schedule:
-    - cron: "0 5 1 * *"   # elke 1e van de maand
+    - cron: "0 5 * * *" # Dagelijks om 05:00 UTC
 
 permissions:
   contents: write
@@ -11,16 +12,32 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Repository ophalen
+        uses: actions/checkout@v4
+
+      - name: Python instellen
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install requests pypdf
-      - run: python scrapers/omrin_afvalkalender.py
-      - name: Commit als er iets veranderd is
+
+      - name: Dependencies installeren
+        run: pip install requests pypdf
+
+      - name: Omrin afvalkalender ophalen
+        run: python scrapers/omrin_afvalkalender.py
+
+      - name: Gewijzigde kalender committen
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+
           git add data/afvalkalender.json
-          git diff --cached --quiet || git commit -m "Update afvalkalender" && git push
+
+          if git diff --cached --quiet; then
+            echo "Geen wijzigingen gevonden."
+          else
+            git commit -m "Update afvalkalender"
+            git push
+          fi
