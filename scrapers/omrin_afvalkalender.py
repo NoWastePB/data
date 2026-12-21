@@ -1,20 +1,32 @@
-"""Haalt de Omrin afvalkalender op en schrijft data/afvalkalender.json."""
+"""Haalt de Omrin afvalkalender voor dit en volgend jaar op."""
+
 import json
 import os
 import re
-import sys
 from collections import Counter
 from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 from pypdf import PdfReader
 
+
 ZIPCODE = os.getenv("OMRIN_ZIPCODE", "9251 LZ")
 HOUSE_NUMBER = os.getenv("OMRIN_HOUSENUMBER", "27")
 ADDITION = os.getenv("OMRIN_ADDITION", "a")
-YEAR = int(os.getenv("OMRIN_YEAR", datetime.now().year))
+
+# Gebruik OMRIN_YEAR als deze expliciet is ingesteld.
+# Anders wordt het huidige jaar in Nederlandse tijd gebruikt.
+CURRENT_YEAR = int(
+    os.getenv(
+        "OMRIN_YEAR",
+        datetime.now(ZoneInfo("Europe/Amsterdam")).year
+    )
+)
+
+YEARS_TO_FETCH = [CURRENT_YEAR, CURRENT_YEAR + 1]
 
 API_URL = "https://www.omrin.nl/api/CalendarPdf"
 OUTPUT_FILE = Path("data/afvalkalender.json")
@@ -29,53 +41,111 @@ CATEGORIES = {
 
 MONTH_NAMES = [
     "januari", "februari", "maart", "april", "mei", "juni",
-    "juli", "augustus", "september", "oktober", "november", "december",
+    "juli", "augustus", "september", "oktober", "november",
+    "december",
 ]
 
 
-def download_pdf_text():
+class CalendarUnavailable(Exception):
+    """De kalender is voor dit jaar nog niet beschikbaar bij Omrin."""
+
+
+def download_pdf_text(year):
+    """Downloadt de kalender en geeft de geëxtraheerde PDF-tekst terug."""
+
     response = requests.get(
         API_URL,
         params={
             "zipCode": ZIPCODE,
             "houseNumber": HOUSE_NUMBER,
             "addition": ADDITION,
-            "year": YEAR,
+            "year": year,
         },
         timeout=60,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; OmrinCalendarBot/1.0)"},
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; OmrinCalendarBot/1.0)"
+        },
     )
+
+    # Een 404 betekent dat de kalender voor dit jaar niet beschikbaar is.
+    if response.status_code == 404:
+        raise CalendarUnavailable(
+            f"Omrin heeft nog geen kalender voor {year} beschikbaar."
+        )
+
     response.raise_for_status()
+
+    # Omrin moet een echte PDF teruggeven.
     if not response.content.startswith(b"%PDF"):
-        raise RuntimeError("Omrin heeft geen geldige PDF teruggegeven.")
+        raise CalendarUnavailable(
+            f"Omrin heeft voor {year} geen PDF-kalender teruggegeven."
+        )
+
     reader = PdfReader(BytesIO(response.content))
-    return "\n".join(page.extract_text() or "" for page in reader.pages), response.url
+
+    text = "\n".join(
+        page.extract_text() or ""
+        for page in reader.pages
+    )
+
+    if not text.strip():
+        raise RuntimeError(
+            f"De PDF voor {year} bevat geen uitleesbare tekst."
+        )
+
+    return text, response.url
 
 
 def day_tokens(text, label):
-    """Eerste keer dat `label` direct gevolgd wordt door dagnummers (bv. '07*').
+    """Zoekt dagnummers die direct achter een categorie staan."""
 
-    Zinnen als 'Zet de Biobak op de aangegeven datum' worden zo overgeslagen,
-    omdat daar geen getal achter het label staat.
-    """
-    match = re.search(re.escape(label) + r"\s+((?:\d{1,2}\*?\s+)+)", text)
+    match = re.search(
+        re.escape(label) + r"\s+((?:\d{1,2}\*?\s+)+)",
+        text
+    )
+
     if not match:
-        raise RuntimeError(f"Geen datums gevonden voor '{label}'.")
-    return re.findall(r"(\d{1,2})(\*?)", match.group(1))
+        raise RuntimeError(
+            f"Geen datums gevonden voor '{label}'."
+        )
+
+    return re.findall(
+        r"(\d{1,2})(\*?)",
+        match.group(1)
+    )
 
 
-def to_dates(tokens, label):
-    """De dagnummers staan in kalendervolgorde. Een nieuwe maand begint zodra
-    een dagnummer niet groter is dan het vorige."""
-    month, previous, result = 1, 0, []
+def to_dates(tokens, label, year):
+    """Zet de gevonden dagnummers om naar volledige datums.
+
+    Een nieuwe maand begint zodra een dagnummer niet groter is
+    dan het vorige dagnummer.
+    """
+
+    month = 1
+    previous = 0
+    result = []
+
     for day_text, star in tokens:
         day = int(day_text)
+
         if day <= previous:
             month += 1
+
         previous = day
+
         if month > 12:
-            raise RuntimeError(f"{label}: meer dan 12 maanden herkend.")
-        d = date(YEAR, month, day)
+            raise RuntimeError(
+                f"{label}: meer dan 12 maanden herkend."
+            )
+
+        try:
+            d = date(year, month, day)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"{label}: ongeldige datum {day}-{month}-{year}."
+            ) from exc
+
         result.append({
             "date": d.isoformat(),
             "day": day,
@@ -84,57 +154,163 @@ def to_dates(tokens, label):
             "weekday": d.strftime("%A").lower(),
             "changed": bool(star),
         })
+
     return result
 
 
 def validate(collections):
-    """Een ophaaldag valt normaliter steeds op dezelfde weekdag. Wijkt een
-    niet-gewijzigde datum af, dan is er iets mis met de parsing."""
+    """Controleert of de gevonden inzameldagen logisch zijn."""
+
     for key, items in collections.items():
         if not items:
-            raise RuntimeError(f"Geen datums voor {key}.")
-        normal = [i["weekday"] for i in items if not i["changed"]]
+            raise RuntimeError(
+                f"Geen datums gevonden voor {key}."
+            )
+
+        normal = [
+            item["weekday"]
+            for item in items
+            if not item["changed"]
+        ]
+
+        if not normal:
+            raise RuntimeError(
+                f"{key}: geen normale inzameldagen gevonden."
+            )
+
         usual = Counter(normal).most_common(1)[0][0]
+
         for item in items:
-            if not item["changed"] and item["weekday"] != usual:
+            if (
+                not item["changed"]
+                and item["weekday"] != usual
+            ):
                 raise RuntimeError(
-                    f"{key}: {item['date']} valt op {item['weekday']}, "
-                    f"verwacht {usual}. Controleer de parsing."
+                    f"{key}: {item['date']} valt op "
+                    f"{item['weekday']}, verwacht {usual}. "
+                    f"Controleer de PDF-parsing."
                 )
 
 
-def parse(text):
+def parse(text, year):
+    """Parse alle afvalcategorieën uit de PDF."""
+
     collections = {}
+
     for key, label in CATEGORIES.items():
-        collections[key] = to_dates(day_tokens(text, label), key)
+        tokens = day_tokens(text, label)
+        collections[key] = to_dates(tokens, key, year)
+
     validate(collections)
+
     return collections
 
 
-def main():
-    text, source = download_pdf_text()
-    collections = parse(text)
+def fetch_year(year):
+    """Haalt één kalenderjaar op en valideert de gegevens."""
+
+    print(f"\nKalender ophalen voor {year}...")
+
+    text, source = download_pdf_text(year)
+    collections = parse(text, year)
+
+    year_data = {
+        "source": source,
+        "year": year,
+        "collections": collections,
+    }
+
+    for key, items in collections.items():
+        print(f"{key:<15} {len(items):>3} datums")
+
+    print(f"Kalender {year} succesvol verwerkt.")
+
+    return year_data
+
+
+def save_json(years_data):
+    """Slaat de kalenders op in JSON.
+
+    De bestaande top-level structuur blijft behouden voor de
+    Android-app. De kalender van het huidige jaar staat nog
+    steeds onder 'collections'.
+
+    Alle beschikbare jaren staan daarnaast onder 'years'.
+    """
+
+    current_year_data = years_data[str(CURRENT_YEAR)]
 
     output = {
-        "source": source,
-        "year": YEAR,
+        "source": current_year_data["source"],
+        "year": CURRENT_YEAR,
         "address": {
             "zipcode": ZIPCODE,
             "house_number": HOUSE_NUMBER,
             "addition": ADDITION,
         },
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        "collections": collections,
+
+        # Bestaande structuur voor compatibiliteit met de app.
+        "collections": current_year_data["collections"],
+
+        # Nieuwe structuur voor meerdere kalenderjaren.
+        "years": years_data,
     }
 
-    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_FILE.write_text(
-        json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    OUTPUT_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True
     )
 
-    for key, items in collections.items():
-        print(f"{key:<15} {len(items):>3} datums")
-    print(f"Opgeslagen: {OUTPUT_FILE}")
+    OUTPUT_FILE.write_text(
+        json.dumps(
+            output,
+            ensure_ascii=False,
+            indent=2
+        ) + "\n",
+        encoding="utf-8"
+    )
+
+    print(f"\nOpgeslagen: {OUTPUT_FILE}")
+
+
+def main():
+    years_data = {}
+
+    for year in YEARS_TO_FETCH:
+        try:
+            year_data = fetch_year(year)
+
+            years_data[str(year)] = year_data
+
+        except CalendarUnavailable as exc:
+            if year == CURRENT_YEAR:
+                # Zonder de huidige kalender is de update niet geldig.
+                raise RuntimeError(
+                    f"De kalender voor het huidige jaar "
+                    f"{CURRENT_YEAR} is niet beschikbaar."
+                ) from exc
+
+            # De volgende kalender mag nog ontbreken.
+            print(
+                f"WAARSCHUWING: {exc}\n"
+                f"De workflow gaat verder zonder deze kalender."
+            )
+
+    # Het huidige jaar moet altijd aanwezig zijn.
+    if str(CURRENT_YEAR) not in years_data:
+        raise RuntimeError(
+            f"Geen geldige kalender voor {CURRENT_YEAR} gevonden."
+        )
+
+    save_json(years_data)
+
+    print("\nBeschikbare kalenderjaren:")
+
+    for year in years_data:
+        print(f"- {year}")
+
+    print("\nAfvalkalender succesvol bijgewerkt.")
 
 
 if __name__ == "__main__":
