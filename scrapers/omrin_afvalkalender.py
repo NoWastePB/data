@@ -115,36 +115,100 @@ def day_tokens(text, label):
     )
 
 
-def to_dates(tokens, label, year):
-    """Zet de gevonden dagnummers om naar volledige datums.
 
-    Een nieuwe maand begint zodra een dagnummer niet groter is
-    dan het vorige dagnummer.
+def to_dates(tokens, label, year):
+    """Bepaalt de juiste maand op basis van de volgorde en
+    de gebruikelijke weekdag van de inzameldagen.
+
+    Gewijzigde datums (*) mogen afwijken van de normale weekdag.
     """
 
-    month = 1
-    previous = 0
+    weekday_names = [
+        "monday", "tuesday", "wednesday",
+        "thursday", "friday", "saturday", "sunday"
+    ]
+
+    best_result = None
+    best_score = None
+
+    # Probeer iedere weekdag als gebruikelijke inzameldag.
+    for expected_weekday in weekday_names:
+
+        # maand -> (afwijkingen, som maanden, maandpad, vorige datum)
+        states = {}
+
+        for index, (day_text, star) in enumerate(tokens):
+            day = int(day_text)
+            changed = bool(star)
+            new_states = {}
+
+            for month in range(1, 13):
+                try:
+                    current_date = date(year, month, day)
+                except ValueError:
+                    continue
+
+                mismatch = (
+                    0 if changed
+                    or current_date.strftime("%A").lower() == expected_weekday
+                    else 1
+                )
+
+                if index == 0:
+                    new_states[month] = (
+                        mismatch,
+                        month,
+                        [month],
+                        current_date,
+                    )
+                    continue
+
+                for previous_month, state in states.items():
+                    if month < previous_month:
+                        continue
+
+                    previous_mismatch, previous_sum, month_path, previous_date = state
+
+                    if current_date <= previous_date:
+                        continue
+
+                    candidate = (
+                        previous_mismatch + mismatch,
+                        previous_sum + month,
+                        month_path + [month],
+                        current_date,
+                    )
+
+                    existing = new_states.get(month)
+
+                    if existing is None or candidate[:2] < existing[:2]:
+                        new_states[month] = candidate
+
+            states = new_states
+
+            if not states:
+                raise RuntimeError(
+                    f"{label}: datums kunnen niet chronologisch "
+                    f"over de maanden worden verdeeld."
+                )
+
+        for state in states.values():
+            score = (state[0], state[1])
+
+            if best_score is None or score < best_score:
+                best_score = score
+                best_result = state[2]
+
+    if best_result is None:
+        raise RuntimeError(
+            f"{label}: geen geldige maandindeling gevonden."
+        )
+
     result = []
 
-    for day_text, star in tokens:
+    for (day_text, star), month in zip(tokens, best_result):
         day = int(day_text)
-
-        if day <= previous:
-            month += 1
-
-        previous = day
-
-        if month > 12:
-            raise RuntimeError(
-                f"{label}: meer dan 12 maanden herkend."
-            )
-
-        try:
-            d = date(year, month, day)
-        except ValueError as exc:
-            raise RuntimeError(
-                f"{label}: ongeldige datum {day}-{month}-{year}."
-            ) from exc
+        d = date(year, month, day)
 
         result.append({
             "date": d.isoformat(),
