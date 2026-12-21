@@ -37,7 +37,7 @@ jobs:
 
       # Python script uitvoeren
       - name: EPG downloaden en converteren
-        run: python scraper/convert_epg.py
+        run: python scrapers/convert_epg.py
 
       # JSON controleren
       - name: JSON valideren
