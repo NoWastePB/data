@@ -1,17 +1,15 @@
 
-name: Update Nederlandse EPG
+name: Update Ziggo TV Standard EPG
 
 on:
   schedule:
-    # Iedere nacht om 00:00 Nederlandse tijd
-    - cron: "0 0 * * *"
-      timezone: "Europe/Amsterdam"
+    # 00:00 Nederlandse wintertijd (23:00 UTC)
+    - cron: "0 23 * * *"
 
   workflow_dispatch:
 
-# Voorkom gelijktijdige uitvoeringen
 concurrency:
-  group: update-nederlandse-epg
+  group: ziggo-epg-update
   cancel-in-progress: false
 
 permissions:
@@ -22,46 +20,53 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Repository ophalen
       - name: Repository ophalen
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
 
-      # Python instellen
       - name: Python instellen
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      # Python script uitvoeren
       - name: EPG downloaden en converteren
-        run: python scrapers/convert_epg.py
+        run: python scraper/convert_epg.py
 
-      # JSON controleren
       - name: JSON valideren
         run: |
           python -m json.tool data/epg_nl.json > /dev/null
           echo "JSON is geldig."
 
-      # Gewijzigde gegevens committen
-      - name: Gewijzigde gegevens committen en pushen
+      - name: EPG committen en pushen
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add data/epg_nl.json
+          # Opnieuw proberen als de remote ondertussen verandert.
+          for attempt in 1 2 3; do
+            echo "Push poging $attempt"
 
-          if git diff --cached --quiet; then
-            echo "Geen wijzigingen in de EPG."
-            exit 0
-          fi
+            git fetch origin main
+            git reset --mixed origin/main
 
-          git commit -m "Update Nederlandse EPG"
+            git add data/epg_nl.json
 
-          # Nieuwste wijzigingen ophalen
-          git pull --rebase origin main
+            if git diff --cached --quiet; then
+              echo "Geen wijzigingen in de EPG."
+              exit 0
+            fi
 
-          # Bijwerken naar GitHub
-          git push origin main
+            git commit -m "Update Ziggo TV Standard EPG"
+
+            if git push origin HEAD:main; then
+              echo "EPG succesvol gepubliceerd."
+              exit 0
+            fi
+
+            echo "Push mislukt, opnieuw proberen..."
+          done
+
+          echo "EPG push is na 3 pogingen mislukt."
+          exit 1
