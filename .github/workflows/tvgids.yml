@@ -3,8 +3,8 @@ name: Update Ziggo TV Standard EPG
 
 on:
   schedule:
-    # 00:00 Nederlandse wintertijd (23:00 UTC)
-    - cron: "0 23 * * *"
+    # Ieder uur op minuut 0 (UTC)
+    - cron: "0 * * * *"
 
   workflow_dispatch:
 
